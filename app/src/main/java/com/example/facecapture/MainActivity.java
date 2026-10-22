@@ -69,6 +69,11 @@ public class MainActivity extends AppCompatActivity {
     private TextView scanInstruction;
     private FrameLayout barcodeScannerContainer;
     private boolean barcodeScanned = false;
+    private boolean scanActive;
+    private int scanGeneration;
+    private BarcodeScanner barcodeScanner;
+    private Preview barcodeCameraPreview;
+    private final StableBarcodeTracker stableBarcodeTracker = new StableBarcodeTracker();
     private ImageAnalysis barcodeImageAnalysis;
     private ProcessCameraProvider cameraProvider;
     private TextView storageDirectoryText;
@@ -111,7 +116,7 @@ public class MainActivity extends AppCompatActivity {
 //        {
 //            String subjectId = subjectIdInput.getText().toString().trim();
 //
-//            if (subjectId.isEmpty()) {
+//            if (!StableBarcodeTracker.isValidSubjectId(subjectId)) {
 //
 //                Toast.makeText(
 //                        MainActivity.this,
@@ -154,11 +159,11 @@ public class MainActivity extends AppCompatActivity {
                     .toString()
                     .trim();
 
-            if (subjectId.isEmpty()) {
+            if (!StableBarcodeTracker.isValidSubjectId(subjectId)) {
 
                 Toast.makeText(
                         this,
-                        "Please scan a barcode first",
+                        "Enter or scan an ID containing exactly 5 digits",
                         Toast.LENGTH_SHORT
                 ).show();
 
@@ -198,6 +203,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void startScanningProcess() {
+        subjectIdInput.setText("");
         barcodeScanned = false;
 
         if (ContextCompat.checkSelfPermission(
@@ -513,6 +519,7 @@ public class MainActivity extends AppCompatActivity {
     private void startScanAnimation() {
 
         scanLine.post(() -> {
+            if (!scanActive) return;
 
             float distance =
                     scannerBox.getHeight() -
@@ -684,202 +691,177 @@ public class MainActivity extends AppCompatActivity {
                 ContextCompat.getMainExecutor(this));
     }
 
+    private void stopBarcodeSession() {
+        scanGeneration++;
+        scanActive = false;
+        stableBarcodeTracker.reset();
+        if (barcodeImageAnalysis != null) barcodeImageAnalysis.clearAnalyzer();
+        if (cameraProvider != null && barcodeCameraPreview != null && barcodeImageAnalysis != null) {
+            cameraProvider.unbind(barcodeCameraPreview, barcodeImageAnalysis);
+        }
+        scanLine.animate().cancel();
+    }
+
+    @Override
+    protected void onStop() {
+        stopBarcodeSession();
+        startScanButton.setEnabled(true);
+        startScanButton.setText(barcodeScanned ? "Scan Again" : "Scan Barcode");
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (barcodeScanner != null) barcodeScanner.close();
+        super.onDestroy();
+    }
+
     private void startBarcodeScanner() {
-
-        BarcodeScannerOptions options =
-                new BarcodeScannerOptions.Builder()
-                        .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
-                        .build();
-
-        BarcodeScanner scanner = BarcodeScanning.getClient(options);
-
-        ListenableFuture<ProcessCameraProvider> cameraProviderFuture =
-                ProcessCameraProvider.getInstance(this);
-
-        cameraProviderFuture.addListener(() -> {
-
+        stopBarcodeSession();
+        final int generation = scanGeneration;
+        scanActive = true;
+        barcodeScanned = false;
+        subjectIdInput.setText("");
+        startScanButton.setEnabled(false);
+        scanInstruction.setText("Fit one whole barcode inside the box and hold still");
+        if (barcodeScanner == null) {
+            barcodeScanner = BarcodeScanning.getClient(new BarcodeScannerOptions.Builder()
+                    .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).build());
+        }
+        ListenableFuture<ProcessCameraProvider> future = ProcessCameraProvider.getInstance(this);
+        future.addListener(() -> {
+            if (!scanActive || generation != scanGeneration || isDestroyed()) return;
             try {
-
-                cameraProvider =
-                        cameraProviderFuture.get();
-
-                Preview preview =
-                        new Preview.Builder().build();
-
-                preview.setSurfaceProvider(
-                        barcodePreview.getSurfaceProvider()
-                );
-
-                CameraSelector cameraSelector =
-                        CameraSelector.DEFAULT_BACK_CAMERA;
-
-                barcodeImageAnalysis =
-                        new ImageAnalysis.Builder()
-                                .setBackpressureStrategy(
-                                        ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
-                                )
-                                .build();
-
-                barcodeImageAnalysis.setAnalyzer(
-                        ContextCompat.getMainExecutor(this),
-                        imageProxy -> {
-
-                            processBarcodeImage(
-                                    scanner,
-                                    imageProxy
-                            );
-                        }
-                );
-
+                cameraProvider = future.get();
+                Preview preview = new Preview.Builder().build();
+                barcodeCameraPreview = preview;
+                barcodePreview.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
+                preview.setSurfaceProvider(barcodePreview.getSurfaceProvider());
+                barcodeImageAnalysis = new ImageAnalysis.Builder()
+                        .setResolutionSelector(new androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                                .setResolutionStrategy(new androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                        new android.util.Size(1280, 720),
+                                        androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                                .build())
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();
+                barcodeImageAnalysis.setAnalyzer(ContextCompat.getMainExecutor(this),
+                        frame -> processBarcodeImage(frame, generation));
                 cameraProvider.unbindAll();
-
-                cameraProvider.bindToLifecycle(
-                        this,
-                        cameraSelector,
-                        preview,
-                        barcodeImageAnalysis
-                );
+                cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview, barcodeImageAnalysis);
                 startScanAnimation();
-
             } catch (Exception e) {
-
-                Toast.makeText(
-                        this,
-                        "Unable to start barcode scanner",
-                        Toast.LENGTH_SHORT
-                ).show();
+                stopBarcodeSession();
+                startScanButton.setEnabled(true);
+                startScanButton.setText("Scan Barcode");
+                scanInstruction.setText("Unable to start scanner. Please try again.");
+                Log.e("BARCODE_DEBUG", "Scanner startup failed", e);
             }
-
         }, ContextCompat.getMainExecutor(this));
     }
 
-    @androidx.annotation.OptIn(markerClass = androidx.camera.view.TransformExperimental.class)
-    private void processBarcodeImage(
-            BarcodeScanner scanner,
-            ImageProxy imageProxy) {
-
-        if (imageProxy.getImage() == null) {
+    @androidx.annotation.OptIn(markerClass = {
+            androidx.camera.view.TransformExperimental.class,
+            androidx.camera.core.ExperimentalGetImage.class})
+    private void processBarcodeImage(ImageProxy imageProxy, int generation) {
+        if (!scanActive || generation != scanGeneration || imageProxy.getImage() == null) {
             imageProxy.close();
             return;
         }
-
-        InputImage image = InputImage.fromMediaImage(
-                imageProxy.getImage(),
-                imageProxy.getImageInfo().getRotationDegrees()
-        );
-
-        scanner.process(image)
-                .addOnSuccessListener(barcodes -> {
-
-                    if (barcodeScanned) {
-                        return;
-                    }
-
-                    if (barcodes.isEmpty()) {
-                        runOnUiThread(() -> scanInstruction.setText("Place barcode inside the box"));
-                        return;
-                    }
-
-                    for (Barcode barcode : barcodes) {
-
-                        Rect bounds = barcode.getBoundingBox();
-                        if (bounds == null) continue;
-
-                        int guideLeft = scannerBox.getLeft();
-                        int guideTop = scannerBox.getTop();
-                        int guideRight = scannerBox.getRight();
-                        int guideBottom = scannerBox.getBottom();
-
-                        ImageProxyTransformFactory factory = new ImageProxyTransformFactory();
-                        OutputTransform imageTransform = factory.getOutputTransform(imageProxy);
-                        OutputTransform previewTransform = barcodePreview.getOutputTransform();
-
-                        if (previewTransform == null) {
-                            imageProxy.close();
+        final long frameTimeMs = imageProxy.getImageInfo().getTimestamp() / 1_000_000L;
+        final long submittedAt = android.os.SystemClock.elapsedRealtime();
+        InputImage image = InputImage.fromMediaImage(imageProxy.getImage(),
+                imageProxy.getImageInfo().getRotationDegrees());
+        try {
+            barcodeScanner.process(image)
+                    .addOnSuccessListener(barcodes -> {
+                        if (!scanActive || generation != scanGeneration || barcodeScanned) return;
+                        if (android.os.SystemClock.elapsedRealtime() - submittedAt > 500) {
+                            rejectBarcodeFrame("Hold still while the camera reads the barcode");
                             return;
                         }
-
-                        CoordinateTransform coordinateTransform = new CoordinateTransform(imageTransform, previewTransform);
-                        Matrix matrix = new Matrix();
-                        coordinateTransform.transform(matrix);
-
-                        RectF barcodeRect = new RectF(bounds);
-                        matrix.mapRect(barcodeRect);
-
-                        // Check if barcode is within the scanner box (mostly)
-                        boolean insideBox = 
-                                barcodeRect.centerX() >= guideLeft &&
-                                barcodeRect.centerX() <= guideRight &&
-                                barcodeRect.centerY() >= guideTop &&
-                                barcodeRect.centerY() <= guideBottom;
-
-                        // Check distance (size of barcode)
-                        // A barcode should occupy a reasonable portion of the scan area
-                        int minBarcodeWidth = 200; // Threshold for "close enough" in pixels (UI space)
-                        boolean closeEnough = barcodeRect.width() >= minBarcodeWidth;
-
-                        if (!insideBox || !closeEnough) {
-                            runOnUiThread(() -> {
-                                if (!insideBox) {
-                                    scanInstruction.setText("Center the barcode in the box");
-                                } else {
-                                    scanInstruction.setText("Move closer to the barcode");
-                                }
-                            });
-                            continue;
+                        OutputTransform previewTransform = barcodePreview.getOutputTransform();
+                        if (previewTransform == null || scannerBox.getWidth() == 0) {
+                            stableBarcodeTracker.reset();
+                            return;
                         }
-
-                        String rawValue = barcode.getRawValue();
-
-                        if (rawValue != null && !rawValue.isEmpty()) {
-
-                            barcodeScanned = true;
-
-                            subjectIdInput.setText(rawValue);
-
-                            // Hide keyboard if it was open
-                            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                            if (imm != null) {
-                                imm.hideSoftInputFromWindow(subjectIdInput.getWindowToken(), 0);
-                            }
-
-                            // Stop barcode analysis
-                            if (barcodeImageAnalysis != null) {
-                                barcodeImageAnalysis.clearAnalyzer();
-                            }
-
-                            // Stop scan-line animation
-                            scanInstruction.setText("Barcode scanned successfully");
-                            scanLine.animate().cancel();
-
-                            // Hide scanner UI
-                            //barcodeScannerContainer.setVisibility(View.GONE);
-
-                            // Stop camera
-                            if (cameraProvider != null) {
-                                cameraProvider.unbindAll();
-                            }
-
-                            // Change button
-                            startScanButton.setText("Scan Again");
-
-                            Toast.makeText(
-                                    this,
-                                    "Subject ID: " + rawValue,
-                                    Toast.LENGTH_SHORT
-                            ).show();
-
-                            break;
+                        ImageProxyTransformFactory factory = new ImageProxyTransformFactory();
+                        // ML Kit returns coordinates in the rotated full-image space.
+                        factory.setUsingRotationDegrees(true);
+                        factory.setUsingCropRect(false);
+                        CoordinateTransform transform = new CoordinateTransform(
+                                factory.getOutputTransform(imageProxy), previewTransform);
+                        int[] guideLocation = new int[2];
+                        int[] previewLocation = new int[2];
+                        scannerBox.getLocationInWindow(guideLocation);
+                        barcodePreview.getLocationInWindow(previewLocation);
+                        RectF guide = new RectF(guideLocation[0] - previewLocation[0],
+                                guideLocation[1] - previewLocation[1],
+                                guideLocation[0] - previewLocation[0] + scannerBox.getWidth(),
+                                guideLocation[1] - previewLocation[1] + scannerBox.getHeight());
+                        Barcode candidate = null;
+                        RectF candidateRect = null;
+                        int overlapping = 0;
+                        for (Barcode barcode : barcodes) {
+                            Rect bounds = barcode.getBoundingBox();
+                            if (bounds == null) continue;
+                            RectF rect = new RectF(bounds);
+                            transform.mapRect(rect);
+                            if (!RectF.intersects(guide, rect)) continue;
+                            overlapping++;
+                            candidate = barcode;
+                            candidateRect = rect;
                         }
-                    }
-                })
-                .addOnFailureListener(e -> {
+                        if (overlapping != 1) {
+                            rejectBarcodeFrame(overlapping > 1 ? "Keep only one barcode inside the box"
+                                    : "Fit one whole barcode inside the box");
+                            return;
+                        }
+                        if (!guide.contains(candidateRect)) {
+                            rejectBarcodeFrame("Fit the whole barcode inside the box");
+                            return;
+                        }
+                        if (candidateRect.width() < guide.width() * .4f) {
+                            rejectBarcodeFrame("Move closer, keeping the whole barcode in the box");
+                            return;
+                        }
+                        String value = candidate.getRawValue();
+                        if (!StableBarcodeTracker.isValidSubjectId(value)) {
+                            rejectBarcodeFrame("Subject ID must be exactly 5 digits. Hold still and retry.");
+                            return;
+                        }
+                        boolean confirmed = stableBarcodeTracker.observe(value, candidate.getFormat(),
+                                frameTimeMs, (candidateRect.left - guide.left) / guide.width(),
+                                (candidateRect.top - guide.top) / guide.height(),
+                                (candidateRect.right - guide.left) / guide.width(),
+                                (candidateRect.bottom - guide.top) / guide.height());
+                        if (!confirmed) {
+                            scanInstruction.setText("Hold still — checking the subject ID");
+                            return;
+                        }
+                        barcodeScanned = true;
+                        subjectIdInput.setText(value);
+                        stopBarcodeSession();
+                        scanInstruction.setText("Barcode read — check ID against the printed label");
+                        startScanButton.setEnabled(true);
+                        startScanButton.setText("Scan Again");
+                        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.hideSoftInputFromWindow(subjectIdInput.getWindowToken(), 0);
+                    })
+                    .addOnFailureListener(e -> {
+                        if (scanActive && generation == scanGeneration)
+                            rejectBarcodeFrame("Unable to read barcode. Hold still and retry.");
+                    })
+                    .addOnCompleteListener(task -> imageProxy.close());
+        } catch (RuntimeException e) {
+            imageProxy.close();
+            if (generation == scanGeneration) stableBarcodeTracker.reset();
+            Log.e("BARCODE_DEBUG", "Unable to submit camera frame", e);
+        }
+    }
 
-                    // Barcode could not be processed
-                })
-                .addOnCompleteListener(task -> {
-
-                    imageProxy.close();
-                });
+    private void rejectBarcodeFrame(String message) {
+        stableBarcodeTracker.reset();
+        scanInstruction.setText(message);
     }
 }

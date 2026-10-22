@@ -7,6 +7,10 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.HandlerThread;
+import androidx.camera.core.CameraEffect;
+import androidx.camera.core.UseCaseGroup;
+import androidx.camera.effects.OverlayEffect;
 import android.os.Looper;
 import android.os.CountDownTimer;
 import android.os.ParcelFileDescriptor;
@@ -73,6 +77,8 @@ public class SelfieCaptureActivity extends AppCompatActivity {
 
     private VideoCapture<Recorder> videoCapture;
     private Recording recording;
+    private OverlayEffect sharedCameraEffect;
+    private HandlerThread cameraEffectThread;
 
     private Button startRecordingButton;
     private TextView countdownText;
@@ -607,6 +613,18 @@ public class SelfieCaptureActivity extends AppCompatActivity {
     // CAMERA
     // =========================================================
 
+    private void releaseSharedCameraEffect() {
+        if (sharedCameraEffect != null) {
+            sharedCameraEffect.close();
+            sharedCameraEffect = null;
+        }
+        if (cameraEffectThread != null) {
+            // close() queues resource cleanup on this thread before it exits.
+            cameraEffectThread.quitSafely();
+            cameraEffectThread = null;
+        }
+    }
+
     private void startSelfieCamera() {
 
         ListenableFuture<ProcessCameraProvider>
@@ -686,13 +704,36 @@ public class SelfieCaptureActivity extends AppCompatActivity {
                         cameraProvider.unbindAll();
 
 
-                        cameraProvider.bindToLifecycle(
-                                this,
-                                cameraSelector,
-                                preview,
-                                imageAnalysis,
-                                videoCapture
+                        // A PREVIEW | VIDEO_CAPTURE effect makes CameraX share one
+                        // camera stream between both outputs. No overlay or color filter
+                        // is drawn; queue depth zero forwards each frame immediately.
+                        // This avoids separate camera processing for preview and recording.
+                        releaseSharedCameraEffect();
+                        cameraEffectThread = new HandlerThread("SharedCameraFrames");
+                        cameraEffectThread.start();
+                        sharedCameraEffect = new OverlayEffect(
+                                CameraEffect.PREVIEW | CameraEffect.VIDEO_CAPTURE,
+                                0,
+                                new Handler(cameraEffectThread.getLooper()),
+                                error -> runOnUiThread(() -> {
+                                    Log.e("VIDEO_DEBUG", "Shared camera stream failed", error);
+                                    if (recording != null) {
+                                        stopRecording();
+                                    }
+                                    startRecordingButton.setEnabled(false);
+                                    Toast.makeText(this,
+                                            "Camera processing failed. Please reopen capture.",
+                                            Toast.LENGTH_LONG).show();
+                                })
                         );
+                        UseCaseGroup useCaseGroup = new UseCaseGroup.Builder()
+                                .addUseCase(preview)
+                                .addUseCase(imageAnalysis)
+                                .addUseCase(videoCapture)
+                                .addEffect(sharedCameraEffect)
+                                .build();
+                        cameraProvider.bindToLifecycle(this, cameraSelector, useCaseGroup);
+                        Log.i("VIDEO_DEBUG", "Shared preview/recording stream enabled");
 
 
                     } catch (Exception e) {
@@ -702,6 +743,8 @@ public class SelfieCaptureActivity extends AppCompatActivity {
                                 "Camera startup failed",
                                 e
                         );
+
+                        releaseSharedCameraEffect();
 
                         Toast.makeText(
                                 this,
@@ -1438,5 +1481,6 @@ public class SelfieCaptureActivity extends AppCompatActivity {
 
 
         super.onDestroy();
+        releaseSharedCameraEffect();
     }
 }
