@@ -723,7 +723,7 @@ public class MainActivity extends AppCompatActivity {
         barcodeScanned = false;
         subjectIdInput.setText("");
         startScanButton.setEnabled(false);
-        scanInstruction.setText("Fit one whole barcode inside the box and hold still");
+        scanInstruction.setText("Fit barcode inside the box and hold still");
         if (barcodeScanner == null) {
             barcodeScanner = BarcodeScanning.getClient(new BarcodeScannerOptions.Builder()
                     .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).build());
@@ -836,13 +836,13 @@ public class MainActivity extends AppCompatActivity {
                                 (candidateRect.right - guide.left) / guide.width(),
                                 (candidateRect.bottom - guide.top) / guide.height());
                         if (!confirmed) {
-                            scanInstruction.setText("Hold still — checking the subject ID");
+                            scanInstruction.setText("Hold still - checking the subject ID");
                             return;
                         }
                         barcodeScanned = true;
                         subjectIdInput.setText(value);
                         stopBarcodeSession();
-                        scanInstruction.setText("Barcode read — check ID against the printed label");
+                        scanInstruction.setText("Barcode read successfully");
                         startScanButton.setEnabled(true);
                         startScanButton.setText("Scan Again");
                         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
