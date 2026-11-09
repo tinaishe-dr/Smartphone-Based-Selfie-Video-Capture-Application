@@ -55,12 +55,32 @@ public class StableBarcodeTrackerTest {
         assertFalse(read(tracker, "37532", 1200));
     }
 
-    @Test public void enforcesFiveAsciiDigitsPreservingLeadingZeros() {
+    @Test public void enforcesFiveDigitsWithOptionalSingleLetter() {
         assertTrue(StableBarcodeTracker.isValidSubjectId("00123"));
-        for (String id : new String[]{null, "", "1234", "123456", "3OHF2", "12345 ", "１２３４５"})
+        for (String id : new String[]{"37532A", "37532B", "00123Z", "37532a"})
+            assertTrue(StableBarcodeTracker.isValidSubjectId(id));
+        for (String id : new String[]{null, "", "1234", "123456", "1234A", "12345AB", "12345A7", "A12345", "12345-", "3OHF2", "12345 ", "１２３４５"})
             assertFalse(StableBarcodeTracker.isValidSubjectId(id));
     }
 
+    @Test public void acceptsStableSessionId() {
+        StableBarcodeTracker tracker = new StableBarcodeTracker();
+        for (long t = 0; t < 800; t += 200) assertFalse(read(tracker, "37532A", t));
+        assertTrue(read(tracker, "37532A", 800));
+    }
+
+    @Test public void changingSessionLetterRestartsValidation() {
+        StableBarcodeTracker tracker = new StableBarcodeTracker();
+        for (long t = 0; t <= 600; t += 200) assertFalse(read(tracker, "37532A", t));
+        for (long t = 800; t < 1600; t += 200) assertFalse(read(tracker, "37532B", t));
+        assertTrue(read(tracker, "37532B", 1600));
+    }
+
+    @Test public void missingSessionLetterCannotShareReadCount() {
+        StableBarcodeTracker tracker = new StableBarcodeTracker();
+        for (int i = 0; i < 20; i++)
+            assertFalse(read(tracker, i % 2 == 0 ? "37532" : "37532A", i * 200L));
+    }
     @Test public void clippedAndInvalidBoundsAreRejected() {
         StableBarcodeTracker tracker = new StableBarcodeTracker();
         assertFalse(tracker.observe("37532", 1, 0, -.1f, .2f, .9f, .7f));

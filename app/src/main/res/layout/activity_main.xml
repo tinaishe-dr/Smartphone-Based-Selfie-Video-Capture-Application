@@ -97,9 +97,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:hint="Or enter 5-digit Subject ID"
-            android:maxLength="5"
-            android:inputType="number" />
+            android:hint="Or enter Subject ID, e.g. 37532A"
+            android:singleLine="true"
+            android:inputType="textCapCharacters|textNoSuggestions" />
 
         <Button
             android:id="@+id/continueButton"

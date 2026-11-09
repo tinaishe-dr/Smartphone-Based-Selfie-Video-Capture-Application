@@ -665,9 +665,9 @@ public class SelfieCaptureActivity extends AppCompatActivity {
                                         .build();
 
                         videoCapture =
-                                VideoCapture.withOutput(
-                                        recorder
-                                );
+                                new VideoCapture.Builder<Recorder>(recorder)
+                                        .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                                        .build();
 
 
                         ImageAnalysis imageAnalysis =
@@ -765,247 +765,211 @@ public class SelfieCaptureActivity extends AppCompatActivity {
     // START RECORDING
     // =========================================================
 
-    private void startRecording() {
-
-        if (isRecording) {
-            return;
-        }
-
-        if (videoCapture == null) {
-
-            Log.e(
-                    "VIDEO_DEBUG",
-                    "VideoCapture is not ready"
-            );
-
-            return;
-        }
-
-        isRecording = true;
-
-
-        String savedUri =
-                getSharedPreferences(
-                        PREFS_NAME,
-                        MODE_PRIVATE
-                )
-                        .getString(
-                                STORAGE_URI_KEY,
-                                null
-                        );
-
-
-        String timeStamp =
-                new SimpleDateFormat(
-                        "yyyyMMdd_HHmmss",
-                        Locale.US
-                ).format(
-                        new Date()
-                );
-
-        String fileName =
-                subjectId +
-                        "_" +
-                        timeStamp +
-                        ".mp4";
-
-
-        // =====================================================
-        // CUSTOM DIRECTORY SELECTED
-        // =====================================================
-
-        if (savedUri != null) {
-
-            startRecordingToSelectedDirectory(
-                    Uri.parse(savedUri),
-                    fileName
-            );
-
-            return;
-        }
-
-
-        // =====================================================
-        // DEFAULT DIRECTORY
-        // =====================================================
-
-        File videoDir =
-                new File(
-                        getExternalFilesDir(
-                                Environment.DIRECTORY_MOVIES
-                        ),
-                        "FaceCapture"
-                );
-
-
-        if (!videoDir.exists()) {
-
-            boolean created =
-                    videoDir.mkdirs();
-
-            if (!created) {
-
-                Log.e(
-                        "VIDEO_DEBUG",
-                        "Could not create video directory"
-                );
-            }
-        }
-
-
-        File videoFile =
-                new File(
-                        videoDir,
-                        fileName
-                );
-
-
-        FileOutputOptions outputOptions =
-                new FileOutputOptions.Builder(
-                        videoFile
-                ).build();
-
-
-        beginRecording(
-                videoCapture
-                        .getOutput()
-                        .prepareRecording(
-                                this,
-                                outputOptions
-                        ),
-                videoFile.getAbsolutePath()
-        );
-    }
-
-
-    // =========================================================
-    // RECORD TO USER SELECTED DIRECTORY
-    // =========================================================
-
-    private void startRecordingToSelectedDirectory(
-            Uri treeUri,
-            String fileName) {
-
-        try {
-
-            DocumentFile directory =
-                    DocumentFile.fromTreeUri(
-                            this,
-                            treeUri
-                    );
-
-
-            if (directory == null ||
-                    !directory.canWrite()) {
-
-                Toast.makeText(
-                        this,
-                        "Selected directory cannot be written to",
-                        Toast.LENGTH_LONG
-                ).show();
-
-                isRecording = false;
-
-                return;
-            }
-
-
-            DocumentFile videoFile =
-                    directory.createFile(
-                            "video/mp4",
-                            fileName
-                    );
-
-
-            if (videoFile == null) {
-
-                Toast.makeText(
-                        this,
-                        "Could not create video file",
-                        Toast.LENGTH_LONG
-                ).show();
-
-                isRecording = false;
-
-                return;
-            }
-
-
-            ParcelFileDescriptor pfd =
-                    getContentResolver()
-                            .openFileDescriptor(
-                                    videoFile.getUri(),
-                                    "w"
-                            );
-
-
-            if (pfd == null) {
-
-                Toast.makeText(
-                        this,
-                        "Could not open video file",
-                        Toast.LENGTH_LONG
-                ).show();
-
-                isRecording = false;
-
-                return;
-            }
-
-
-            FileDescriptorOutputOptions
-                    outputOptions =
-                    new FileDescriptorOutputOptions.Builder(
-                            pfd
-                    ).build();
-
-
-            PendingRecording pendingRecording =
-                    videoCapture
-                            .getOutput()
-                            .prepareRecording(
-                                    this,
-                                    outputOptions
-                            );
-
-
-            beginRecording(
-                    pendingRecording,
-                    videoFile.getName()
-            );
-
-
-            // The descriptor must remain open while recording.
-            // It is closed after Finalize.
-
-            videoFileDescriptor = pfd;
-
-
-        } catch (Exception e) {
-
-            Log.e(
-                    "VIDEO_DEBUG",
-                    "Could not prepare selected storage",
-                    e
-            );
-
-            isRecording = false;
-
-            Toast.makeText(
-                    this,
-                    "Unable to use selected directory",
-                    Toast.LENGTH_LONG
-            ).show();
-        }
-    }
-
-
+    private java.util.concurrent.Callable<Boolean> pendingCommit;
+    private RecordingCommit.Entry pendingEntry;
+    private androidx.appcompat.app.AlertDialog replacementDialog;
+    private boolean activityDestroyed;
     private ParcelFileDescriptor videoFileDescriptor;
 
+    private void startRecording() {
+        if (isRecording || recording != null || videoCapture == null) return;
+        isRecording = true;
+        setRecordingControlsEnabled(false);
+        String fileName = subjectId + "_" + new SimpleDateFormat("yyyyMMdd", Locale.US)
+                .format(new Date()) + ".mp4";
+        String savedUri = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getString(STORAGE_URI_KEY, null);
+        try {
+            if (savedUri != null) {
+                DocumentFile directory = DocumentFile.fromTreeUri(this, Uri.parse(savedUri));
+                if (directory == null || !directory.canWrite())
+                    throw new java.io.IOException("Selected directory cannot be written to");
+                if (directory.findFile(fileName) != null) {
+                    confirmReplacement(fileName, () -> prepareSelectedRecording(directory, fileName, true));
+                } else {
+                    prepareSelectedRecording(directory, fileName, false);
+                }
+            } else {
+                File directory = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "FaceCapture");
+                if (!directory.isDirectory() && !directory.mkdirs())
+                    throw new java.io.IOException("Could not create recording directory");
+                File target = new File(directory, fileName);
+                if (target.exists()) {
+                    confirmReplacement(fileName, () -> prepareDefaultRecording(directory, fileName, true));
+                } else {
+                    prepareDefaultRecording(directory, fileName, false);
+                }
+            }
+        } catch (Exception e) {
+            recordingPreparationFailed(e);
+        }
+    }
 
-    // =========================================================
-    // COMMON RECORDING LOGIC
-    // =========================================================
+    private void confirmReplacement(String fileName, Runnable replace) {
+        countdownText.setVisibility(View.GONE);
+        replacementDialog = new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Data already collected")
+                .setMessage("Data has already been collected for subject " + subjectId
+                        + " in this folder for this date.\n\n" + fileName
+                        + "\n\nReplace the existing video with a new recording?")
+                .setPositiveButton("Replace video", (dialog, which) -> {
+                    replacementDialog = null;
+                    if (!activityDestroyed) replace.run();
+                })
+                .setNegativeButton("Keep existing", (dialog, which) -> {
+                    replacementDialog = null;
+                    resetRecordingUi();
+                    statusText.setText("Existing video kept");
+                })
+                .setOnCancelListener(dialog -> {
+                    replacementDialog = null;
+                    resetRecordingUi();
+                })
+                .create();
+        replacementDialog.show();
+    }
+
+    private void prepareDefaultRecording(File directory, String fileName, boolean replaceApproved) {
+        try {
+            File pending = File.createTempFile("pending-", ".mp4", directory);
+            pendingEntry = fileEntry(pending);
+            final RecordingCommit.Entry staging = pendingEntry;
+            pendingCommit = () -> {
+                File existing = new File(directory, fileName);
+                if (existing.exists() && !replaceApproved)
+                    throw new java.io.IOException("Another video now exists with this name. It was not replaced.");
+                return RecordingCommit.publish(staging, existing.exists() ? fileEntry(existing) : null,
+                        fileName, "backup-" + java.util.UUID.randomUUID() + ".mp4");
+            };
+            FileOutputOptions options = new FileOutputOptions.Builder(pending).build();
+            beginRecording(videoCapture.getOutput().prepareRecording(this, options), fileName);
+        } catch (Exception e) {
+            recordingPreparationFailed(e);
+        }
+    }
+
+    private void prepareSelectedRecording(DocumentFile directory, String fileName, boolean replaceApproved) {
+        try {
+            DocumentFile pending = directory.createFile("video/mp4",
+                    "pending-" + java.util.UUID.randomUUID() + ".mp4");
+            if (pending == null) throw new java.io.IOException("Could not create a temporary recording");
+            pendingEntry = documentEntry(pending);
+            final RecordingCommit.Entry staging = pendingEntry;
+            pendingCommit = () -> {
+                DocumentFile existing = directory.findFile(fileName);
+                if (existing != null && !replaceApproved)
+                    throw new java.io.IOException("Another video now exists with this name. It was not replaced.");
+                return RecordingCommit.publish(staging, existing == null ? null : documentEntry(existing),
+                        fileName, "backup-" + java.util.UUID.randomUUID() + ".mp4");
+            };
+            videoFileDescriptor = getContentResolver().openFileDescriptor(pending.getUri(), "w");
+            if (videoFileDescriptor == null) throw new java.io.IOException("Could not open temporary recording");
+            FileDescriptorOutputOptions options = new FileDescriptorOutputOptions.Builder(videoFileDescriptor).build();
+            beginRecording(videoCapture.getOutput().prepareRecording(this, options), fileName);
+        } catch (Exception e) {
+            recordingPreparationFailed(e);
+        }
+    }
+
+    private static RecordingCommit.Entry fileEntry(File file) {
+        return new RecordingCommit.Entry() {
+            private File current = file;
+            public boolean renameTo(String name) {
+                File next = new File(current.getParentFile(), name);
+                if (!current.renameTo(next)) return false;
+                current = next;
+                return true;
+            }
+            public boolean delete() { return current.delete(); }
+        };
+    }
+
+    private static RecordingCommit.Entry documentEntry(DocumentFile file) {
+        return new RecordingCommit.Entry() {
+            public boolean renameTo(String name) { return file.renameTo(name); }
+            public boolean delete() { return file.delete(); }
+        };
+    }
+
+    private void setRecordingControlsEnabled(boolean enabled) {
+        startRecordingButton.setEnabled(enabled);
+        backButton.setEnabled(enabled);
+        changeStorageButton.setEnabled(enabled);
+    }
+
+    private void resetRecordingUi() {
+        isRecording = false;
+        if (activityDestroyed) return;
+        startRecordingButton.setText("Start Recording");
+        countdownText.setVisibility(View.GONE);
+        setRecordingControlsEnabled(true);
+    }
+
+    private void closeRecordingDescriptor() throws java.io.IOException {
+        ParcelFileDescriptor descriptor = videoFileDescriptor;
+        videoFileDescriptor = null;
+        if (descriptor != null) descriptor.close();
+    }
+
+    private void discardPendingRecording() {
+        if (pendingEntry != null) {
+            try { pendingEntry.delete(); }
+            catch (RuntimeException e) { Log.w("VIDEO_DEBUG", "Temporary video cleanup failed", e); }
+        }
+        pendingEntry = null;
+        pendingCommit = null;
+    }
+
+    private void recordingPreparationFailed(Exception error) {
+        try { closeRecordingDescriptor(); }
+        catch (java.io.IOException e) { Log.w("VIDEO_DEBUG", "Descriptor close failed", e); }
+        discardPendingRecording();
+        resetRecordingUi();
+        Log.e("VIDEO_DEBUG", "Unable to prepare recording", error);
+        if (!activityDestroyed) Toast.makeText(this, "Unable to record: " + error.getMessage(), Toast.LENGTH_LONG).show();
+    }
+
+    private void finishRecording(VideoRecordEvent.Finalize event, String fileName) {
+        if (recordingCountdownTimer != null) {
+            recordingCountdownTimer.cancel();
+            recordingCountdownTimer = null;
+        }
+        recording = null;
+        try {
+            // Finalize means the encoder is done. Close the file before publishing or navigating.
+            closeRecordingDescriptor();
+            if (event.hasError()) {
+                discardPendingRecording();
+                throw new java.io.IOException("Recording failed (" + event.getError() + "). Existing video kept.");
+            }
+            if (pendingCommit == null) throw new java.io.IOException("Recording destination is missing");
+            boolean backupRemoved = pendingCommit.call();
+            pendingEntry = null;
+            pendingCommit = null;
+            isRecording = false;
+            if (!backupRemoved) Log.w("VIDEO_DEBUG", "Video saved; previous backup could not be removed");
+            if (!activityDestroyed && !isFinishing()) {
+                Toast.makeText(this, "Video saved: " + fileName, Toast.LENGTH_LONG).show();
+                Intent intent = new Intent(this, MainActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                intent.putExtra("SCAN_NEXT", true);
+                startActivity(intent);
+                finish();
+            }
+        } catch (Exception error) {
+            // Keep a finalized temporary video if publication fails; never discard the backup.
+            pendingEntry = null;
+            pendingCommit = null;
+            resetRecordingUi();
+            Log.e("VIDEO_DEBUG", "Video could not be saved", error);
+            if (!activityDestroyed) {
+                new androidx.appcompat.app.AlertDialog.Builder(this)
+                        .setTitle("Video not saved")
+                        .setMessage(error.getMessage() + "\nPlease check the recording folder before retrying.")
+                        .setPositiveButton("OK", null).show();
+            }
+        }
+    }
 
     private void beginRecording(
             PendingRecording pendingRecording,
@@ -1064,113 +1028,8 @@ public class SelfieCaptureActivity extends AppCompatActivity {
                             }
 
 
-                            if (videoRecordEvent
-                                    instanceof VideoRecordEvent.Finalize) {
-
-                                VideoRecordEvent.Finalize
-                                        finalizeEvent =
-                                        (VideoRecordEvent.Finalize)
-                                                videoRecordEvent;
-
-
-                                if (!finalizeEvent.hasError()) {
-
-                                    Log.d(
-                                            "VIDEO_DEBUG",
-                                            "Video saved: "
-                                                    + filePath
-                                    );
-
-
-                                    runOnUiThread(() -> {
-
-                                        statusText.setText(
-                                                "Video saved"
-                                        );
-
-
-                                        Toast.makeText(
-                                                SelfieCaptureActivity.this,
-                                                "Video saved successfully",
-                                                Toast.LENGTH_LONG
-                                        ).show();
-
-
-                                        startRecordingButton
-                                                .setText(
-                                                        "Start Recording"
-                                                );
-
-                                        startRecordingButton
-                                                .setEnabled(
-                                                        true
-                                                );
-
-                                        backButton.setEnabled(true); // Re-enable Next Subject
-
-                                        // Refresh storage display
-                                        updateStorageInformation();
-
-                                    });
-
-
-                                } else {
-
-                                    Log.e(
-                                            "VIDEO_DEBUG",
-                                            "Recording failed: "
-                                                    + finalizeEvent
-                                                    .getError()
-                                    );
-
-
-                                    runOnUiThread(() -> {
-
-                                        Toast.makeText(
-                                                SelfieCaptureActivity.this,
-                                                "Video recording failed",
-                                                Toast.LENGTH_LONG
-                                        ).show();
-
-                                        startRecordingButton
-                                                .setText(
-                                                        "Start Recording"
-                                                );
-
-                                        startRecordingButton
-                                                .setEnabled(
-                                                        true
-                                                );
-                                        
-                                        backButton.setEnabled(true); // Re-enable Next Subject
-                                    });
-                                }
-
-
-                                // Close the selected-folder file
-                                // descriptor after recording.
-                                if (videoFileDescriptor != null) {
-
-                                    try {
-
-                                        videoFileDescriptor.close();
-
-                                    } catch (Exception e) {
-
-                                        Log.e(
-                                                "VIDEO_DEBUG",
-                                                "Could not close file descriptor",
-                                                e
-                                        );
-                                    }
-
-                                    videoFileDescriptor = null;
-                                }
-
-
-                                recording = null;
-
-                                isRecording = false;
+                            if (videoRecordEvent instanceof VideoRecordEvent.Finalize) {
+                                finishRecording((VideoRecordEvent.Finalize) videoRecordEvent, filePath);
                             }
                         }
                 );
@@ -1441,45 +1300,21 @@ public class SelfieCaptureActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-
-        if (countdownTimer != null) {
-
-            countdownTimer.cancel();
+        activityDestroyed = true;
+        if (replacementDialog != null) {
+            replacementDialog.dismiss();
+            replacementDialog = null;
         }
-
-        if (recordingCountdownTimer != null) {
-
-            recordingCountdownTimer.cancel();
-        }
-
-
+        if (countdownTimer != null) countdownTimer.cancel();
+        if (recordingCountdownTimer != null) recordingCountdownTimer.cancel();
         if (recording != null) {
-
+            // The Finalize callback owns descriptor closure and publication.
             recording.stop();
-
-            recording = null;
+        } else {
+            try { closeRecordingDescriptor(); }
+            catch (java.io.IOException e) { Log.w("VIDEO_DEBUG", "Descriptor close failed", e); }
         }
-
-
-        if (videoFileDescriptor != null) {
-
-            try {
-
-                videoFileDescriptor.close();
-
-            } catch (Exception ignored) {
-            }
-
-            videoFileDescriptor = null;
-        }
-
-
-        if (faceDetector != null) {
-
-            faceDetector.close();
-        }
-
-
+        if (faceDetector != null) faceDetector.close();
         super.onDestroy();
         releaseSharedCameraEffect();
     }

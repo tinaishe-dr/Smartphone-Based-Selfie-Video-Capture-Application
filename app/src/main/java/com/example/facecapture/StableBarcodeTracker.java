@@ -10,7 +10,7 @@ final class StableBarcodeTracker {
     private float left, top, right, bottom;
 
     static boolean isValidSubjectId(String value) {
-        return value != null && value.matches("[0-9]{5}");
+        return value != null && value.matches("[0-9]{5}[A-Za-z]?");
     }
 
     void reset() {

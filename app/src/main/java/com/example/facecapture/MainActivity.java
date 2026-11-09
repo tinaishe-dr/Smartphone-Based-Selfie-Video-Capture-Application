@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity {
 
                 Toast.makeText(
                         this,
-                        "Enter or scan an ID containing exactly 5 digits",
+                        "Use 5 digits, optionally followed by one letter (37532A)",
                         Toast.LENGTH_SHORT
                 ).show();
 
@@ -193,6 +193,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void handleIntent(Intent intent) {
         if (intent != null && intent.getBooleanExtra("SCAN_NEXT", false)) {
+            intent.removeExtra("SCAN_NEXT");
             // Reset state
             subjectIdInput.setText("");
             barcodeScanned = false;
@@ -586,9 +587,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String generateFileName(String subjectId) {
-        SimpleDateFormat formatter = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault());
+        SimpleDateFormat formatter = new SimpleDateFormat("yyyyMMdd", Locale.getDefault());
         String timestamp = formatter.format(new Date());
-        return subjectId + "_video_" + timestamp + ".mp4";
+        return subjectId + "_" + timestamp + ".mp4";
     }
 
     private boolean isValidSubjectId(String subjectId) {
@@ -827,7 +828,7 @@ public class MainActivity extends AppCompatActivity {
                         }
                         String value = candidate.getRawValue();
                         if (!StableBarcodeTracker.isValidSubjectId(value)) {
-                            rejectBarcodeFrame("Subject ID must be exactly 5 digits. Hold still and retry.");
+                            rejectBarcodeFrame("Use 5 digits with an optional letter, e.g. 37532A. Hold still and retry.");
                             return;
                         }
                         boolean confirmed = stableBarcodeTracker.observe(value, candidate.getFormat(),
